@@ -546,10 +546,7 @@ fn write_enum(out: &mut String, doc: &str, header: &str, variants: &[Named]) -> 
         endonym,
     } in variants
     {
-        let endonym = endonym
-            .as_ref()
-            .map(|endo| format!(" | {endo}"))
-            .unwrap_or_default();
+        let endonym = endonym.as_ref().map_or_default(|endo| format!(" | {endo}"));
         writeln!(out, "        {variant} => {display}{endonym},").map_err(|e| e.to_string())?;
     }
     out.push_str("    }\n}\n");

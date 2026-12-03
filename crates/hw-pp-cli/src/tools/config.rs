@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+/// Remove this once config logic is integrated
 use std::{fs, io, path::PathBuf};
 
 use clap::ValueEnum;
@@ -10,8 +12,13 @@ use hw_pp_core::data::{
 };
 use hw_pp_macros::name_enum;
 use serde::{Deserialize, Serialize};
+use toml_edit::{DocumentMut, Item, TableLike, Value};
 
-use crate::{constants::cli_info::APP_NAME, tools::color::Color};
+use crate::Args;
+use crate::{
+    constants::cli_info::{APP_NAME, FLOAT_EQUALS_MARGIN},
+    tools::color::Color,
+};
 
 /// Where the colors for CLI output come from: a built-in preset or a user-defined palette.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -228,7 +235,7 @@ impl Config {
     /// Schema version this build reads and writes.
     pub const CURRENT_VERSION: u32 = 1;
 
-    fn config_dir() -> Option<PathBuf> {
+    pub fn config_dir() -> Option<PathBuf> {
         for env in ConfigPath::ALL {
             let matching = match env {
                 ConfigPath::XdgConfigHome => Self::env_path(env.as_str()),
@@ -253,22 +260,217 @@ impl Config {
 
     pub fn load_example() -> Result<Config, ConfigError> {
         let contents = fs::read_to_string(Self::example_config_path())?;
-        Ok(toml_edit::from_str(&contents)?)
+        Ok(toml_edit::de::from_str(&contents)?)
     }
 
-    fn read_file() -> io::Result<String> {
-        let path = Self::config_path()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config directory found"))?;
+    fn read_file(path: PathBuf) -> io::Result<String> {
+        // let path = Self::config_path()
+        //     .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config directory found"))?;
         fs::read_to_string(path)
     }
 
-    pub fn load() -> Result<Config, ConfigError> {
-        let contents = Self::read_file()?;
-        Ok(toml_edit::from_str(&contents)?)
+    pub fn load(path: PathBuf) -> Result<Config, ConfigError> {
+        let contents = Self::read_file(path)?;
+        Ok(toml_edit::de::from_str(&contents)?)
     }
 
-    pub fn save() -> io::Result<()> {
-        fs::write(Self::config_path()?, Self::deserialize(&Self))
+    pub fn update_config(&mut self, args: &Args) {
+        if !args.overwrite {
+            return;
+        }
+        self.color = args.color;
+        self.theme = ThemeChoice::Preset(args.theme);
+        self.notation = args.notation;
+        self.language = args.human_language.unwrap_or(self.language);
+    }
+
+    pub fn save_file(&self, path: &PathBuf) -> Result<(), ConfigError> {
+        let mut existing_doc = match fs::read_to_string(path) {
+            Ok(text) => text.parse::<DocumentMut>()?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => DocumentMut::new(),
+            Err(err) => return Err(err.into()),
+        };
+        Self::merge(
+            existing_doc.as_table_mut(),
+            toml_edit::ser::to_document(self)?.as_table(),
+        );
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let tmp_file_path = path.with_extension("toml.tmp");
+        fs::write(&tmp_file_path, existing_doc.to_string())?;
+        fs::rename(&tmp_file_path, path).inspect_err(|e| {
+            eprintln!("failed to overwrite file: {:?}, \n {e}", path.display());
+            let _ = fs::remove_file(&tmp_file_path);
+        })?;
+        Ok(())
+    }
+
+    ////// Merges `new` into `old` in place, keeping the user's comments and formatting
+    /// wherever the data allows.
+    ///
+    /// `old` is the document parsed from disk (with comments). `new` is the freshly
+    /// serialized [`Config`] (no comments). After the merge, `old` holds exactly
+    /// `new`'s data and keeps as much of its own layout as it can.
+    ///
+    /// # Cases
+    ///
+    /// ## Changed value: replaced, comments kept
+    ///
+    /// The comment line above the key and the inline comment after the value
+    /// are both kept.
+    ///
+    /// ```toml
+    /// # old
+    /// # Force colors even when piped.
+    /// color = "always"  # override per run with --color
+    ///
+    /// # new
+    /// color = "never"
+    ///
+    /// # result
+    /// # Force colors even when piped.
+    /// color = "never"  # override per run with --color
+    /// ```
+    ///
+    /// ## Unchanged value: left as written
+    ///
+    /// Values are compared by their parsed value, not their text, so the user's
+    /// quoting style (and hex or underscore in
+    ///
+    /// ```toml
+    /// # old
+    /// notation = 'hiragana'
+    ///
+    /// # new
+    /// notation = "hiragana"
+    ///
+    /// # result
+    /// notation = 'hiragana'
+    /// ```
+    ///
+    /// ## Nested table: merged key by key
+    ///
+    /// Both `[section]` tables and `{ inline }` tables are merged recursively,
+    /// so comments inside them and on the head
+    ///
+    /// ```toml
+    /// # old
+    /// [snippet]  # defaults for `hw-pp snippe
+    /// language = "rust"
+    /// line_numbers = false  # off for copy-pa
+    ///
+    /// # new
+    /// [snippet]
+    /// language = "rust"
+    /// line_numbers = true
+    ///
+    /// # result
+    /// [snippet]  # defaults for `hw-pp snippe
+    /// language = "rust"
+    /// line_numbers = true  # off for copy-pas
+    /// ```
+    ///
+    /// ## Missing key: inserted with default formatting
+    ///
+    /// ```toml
+    /// # old
+    /// color = "auto"
+    ///
+    /// # new
+    /// color = "auto"
+    /// output = "json"
+    ///
+    /// # result
+    /// color = "auto"
+    /// output = "json"
+    /// ```
+    ///
+    /// ## Stale key: removed along with its co
+    ///
+    /// Keys `new` doesn't have (typos, renamedse the
+    /// file would keep failing `deny_unknown_fields` on the next [`Config::load`].
+    ///
+    /// ```toml
+    /// # old
+    /// colour = "never"  # typo
+    /// color = "auto"
+    ///
+    /// # new
+    /// color = "auto"
+    ///
+    /// # result
+    /// color = "auto"
+    /// ```
+    ///
+    /// ## Shape change: whole item replaced, inner comments lost
+    ///
+    /// When a key switches between a table and a plain value (e.g. a custom
+    /// palette going back to a preset), nothinld
+    /// item is replaced entirely.
+    ///
+    /// ```toml
+    /// # old
+    /// [theme]
+    /// header = { fg = "#89b4fa", bold = true
+    ///
+    /// # new
+    /// theme = "mocha"
+    ///
+    /// # result
+    /// theme = "mocha"
+    /// ```
+    ///
+    /// # Limitations
+    ///
+    /// - Arrays count as single values: a changed array is replaced whole, so
+    ///   comments inside a multi-line array ar
+    /// - New tables are added in `new`'s order after the existing items, not
+    ///   sorted into place.
+    fn merge(old: &mut dyn TableLike, new: &dyn TableLike) {
+        let stale: Vec<String> = old
+            .iter()
+            .map(|(key, _)| key.to_owned())
+            .filter(|key| !new.contains_key(key))
+            .collect();
+        for key in &stale {
+            old.remove(key);
+        }
+
+        for (key, new_item) in new.iter() {
+            let Some(old_item) = old.get_mut(key) else {
+                old.insert(key, new_item.clone());
+                continue;
+            };
+            if let (Some(old_table), Some(new_table)) =
+                (old_item.as_table_like_mut(), new_item.as_table_like())
+            {
+                Self::merge(old_table, new_table);
+            } else if let (Item::Value(old_value), Item::Value(new_value)) =
+                (&mut *old_item, new_item)
+            {
+                if !Self::same_value(old_value, new_value) {
+                    let decor = old_value.decor().clone();
+                    *old_value = new_value.clone();
+                    *old_value.decor_mut() = decor;
+                }
+            } else {
+                *old_item = new_item.clone();
+            }
+        }
+    }
+
+    /// Compares parsed values, ignoring how they're written (quotes, hex, underscores).
+    fn same_value(old: &Value, new: &Value) -> bool {
+        match (old, new) {
+            (Value::String(old), Value::String(new)) => old.value() == new.value(),
+            (Value::Integer(old), Value::Integer(new)) => old.value() == new.value(),
+            (Value::Float(old), Value::Float(new)) => {
+                (old.value() - new.value()).abs() < FLOAT_EQUALS_MARGIN
+            }
+            (Value::Boolean(old), Value::Boolean(new)) => old.value() == new.value(),
+            _ => false,
+        }
     }
 
     fn env_path(name: &str) -> Option<PathBuf> {

@@ -1,5 +1,5 @@
 [toolchain]
-channel = "1.99.0"
+channel = "1.100.1" #Stable, updated manually
 profile = "minimal"
 # Editor-only components (rust-src, rust-analyzer) come from the Nix dev shell, so CI skips them.
 components = ["clippy", "rustfmt"]

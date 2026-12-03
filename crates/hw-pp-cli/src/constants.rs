@@ -42,6 +42,9 @@ pub mod cli_info {
     /// Italic text in `--help`.
     const ITALIC: Style = Style::new().italic();
 
+    /// Config
+    pub const FLOAT_EQUALS_MARGIN: f64 = 0.01;
+
     /// Prepends the styled [`BANNER`] (minus its leading newline) to `text`.
     fn with_banner(text: &str) -> String {
         let banner = BANNER.trim_start_matches('\n');

@@ -15,6 +15,7 @@ version = 1
 #   "never"  - never color
 color = "auto"
 
+[human]
 # Human language used for greetings when none is given on the command line.
 # Any name from `hw-pp list`, e.g. "english", "german", "japanese".
 language = "english"

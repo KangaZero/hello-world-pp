@@ -143,29 +143,33 @@
       devShells = forEachSystem (
         system: pkgs:
         let
-          inherit
-            (git-hooks.lib.${system}.run {
-              src = ./.;
-              hooks = nixHooks // mkRustHooks (mkToolchain pkgs);
-            })
-            shellHook
-            enabledPackages
-            ;
+          pre-commit-check = git-hooks.lib.${system}.run {
+            src = ./.;
+            hooks = nixHooks // mkRustHooks (mkToolchain pkgs);
+          };
         in
         {
           default = pkgs.mkShell {
-            # shellHook = installs the git pre-commit hooks defined above.
-            inherit shellHook;
+            # Drop any stale hook pre-commit moved aside, then install the
+            # git pre-commit hooks defined above.
+            shellHook = ''
+              rm -f "$(git rev-parse --git-common-dir)/hooks/pre-commit.legacy"
+              ${pre-commit-check.shellHook}
+            '';
             packages = [
               (mkDevToolchain pkgs)
-              pkgs.shellcheck
-              pkgs.cargo-nextest
-              pkgs.cargo-deny
-              pkgs.just
-              # `just bench`
-              pkgs.hyperfine
             ]
-            ++ enabledPackages;
+            ++ builtins.attrValues {
+              inherit (pkgs)
+                shellcheck
+                cargo-nextest
+                cargo-deny
+                just
+                # `just bench`
+                hyperfine
+                ;
+            }
+            ++ pre-commit-check.enabledPackages;
           };
         }
       );
